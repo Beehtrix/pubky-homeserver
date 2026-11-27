@@ -375,6 +375,27 @@ mod tests {
     /// A size for test data that spans several stream items.
     const TEST_CHUNK_SIZE: usize = 16 * 1024;
 
+    /// The operator the public WebDAV share serves from cannot reach outside
+    /// the owner's public folder, even when asked to directly.
+    #[tokio::test]
+    async fn public_folder_operator_is_confined_to_the_public_folder() {
+        let (fs, _tmp_dir) = get_fs_operator();
+        let service = OpendalService::new_from_operator(fs);
+        let owner = pubky_common::crypto::Keypair::random().public_key();
+        let operator = service.public_folder_operator(&owner);
+        let z32 = owner.z32();
+
+        for path in [format!("{z32}/priv/secret.txt"), format!("{z32}/")] {
+            let error = operator.stat(&path).await.unwrap_err();
+            assert_eq!(error.kind(), opendal::ErrorKind::PermissionDenied, "{path}");
+        }
+        let error = operator
+            .stat(&format!("{z32}/pub/a.txt"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), opendal::ErrorKind::NotFound);
+    }
+
     /// A read whose blob is replaced after it was sized is refused rather
     /// than served from the new version, whose length may differ.
     #[tokio::test]

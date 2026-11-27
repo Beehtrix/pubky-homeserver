@@ -1,14 +1,10 @@
 //! Confines an operator to a single user's public folder.
 //!
-//! The WebDAV endpoint points a `DavHandler` at the whole storage root and
-//! relies on an HTTP-level check to keep a request inside `/pub/`. That check
-//! is tested and holds, but it is one function: a future change to path
-//! normalisation would turn a bug there into a private-data leak.
-//!
-//! This layer is the second line. Applied per request with the drive's key, it
-//! refuses any object key outside `{user_z32}/pub/` at the storage boundary, so
-//! the HTTP check becomes a source of good error messages rather than the only
-//! control. `opendal` has no `SubdirLayer` and `OpendalFs` takes no root, so
+//! The public WebDAV share serves from an operator carrying this layer, which
+//! refuses any object key outside `{user_z32}/pub/` at the storage boundary.
+//! It is the second check behind the handler's own path check, so a mistake
+//! in path normalisation there cannot reach a private folder or another
+//! drive. `opendal` has no `SubdirLayer` and `OpendalFs` takes no root, so
 //! this is written out by hand.
 //!
 //! Every operation is checked, reads included — unlike
@@ -146,20 +142,6 @@ impl Service for TenantScopeService {
         self.inner.copy(ctx, from, to, args)
     }
 
-    /// Refused: a compose names its sources through the composer it returns,
-    /// past any check made here.
-    fn compose(
-        &self,
-        _ctx: &OperationContext,
-        _to: &str,
-        _args: OpCompose,
-    ) -> Result<Self::Composer> {
-        Err(opendal::Error::new(
-            opendal::ErrorKind::PermissionDenied,
-            "compose is not available on a scoped operator",
-        ))
-    }
-
     async fn rename(
         &self,
         ctx: &OperationContext,
@@ -170,16 +152,6 @@ impl Service for TenantScopeService {
         check(&self.prefix, from)?;
         check(&self.prefix, to)?;
         self.inner.rename(ctx, from, to, args).await
-    }
-
-    async fn restore(
-        &self,
-        ctx: &OperationContext,
-        path: &str,
-        args: OpRestore,
-    ) -> Result<RpRestore> {
-        check(&self.prefix, path)?;
-        self.inner.restore(ctx, path, args).await
     }
 
     async fn presign(
@@ -454,14 +426,5 @@ mod tests {
             .stat(&format!("{owner}/priv/c.txt"))
             .await
             .is_err());
-    }
-
-    #[test]
-    fn check_reports_permission_denied() {
-        let owner = Keypair::random().public_key().z32();
-
-        let error = check(&prefix_for(&owner), &format!("{owner}/priv/secret.txt"))
-            .expect_err("a private path must be refused");
-        assert_eq!(error.kind(), opendal::ErrorKind::PermissionDenied);
     }
 }
